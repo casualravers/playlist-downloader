@@ -35,6 +35,8 @@ class Track:
     url: Optional[str] = None     # lien direct (youtube / soundcloud)
     duration: Optional[float] = None  # secondes (utile pour le match Spotify)
     error: Optional[str] = None   # titre déjà connu comme indisponible
+    yt_only: bool = False         # à chercher directement sur YouTube (plan B)
+    via_yt: bool = False          # a finalement été téléchargé depuis YouTube
 
     @property
     def label(self):
@@ -70,18 +72,18 @@ def split_artist_title(title: str, uploader: str = ""):
     return artist, title
 
 
-def resolve(url: str, progress=None) -> Playlist:
+def resolve(url: str, progress=None, known=None) -> Playlist:
     source = detect_source(url)
     if source is None:
         raise SourceError("Ce lien n'est ni YouTube, ni Spotify, ni SoundCloud.")
     if source == "spotify":
         return _resolve_spotify(url)
-    return _resolve_ytdlp(url, source, progress)
+    return _resolve_ytdlp(url, source, progress, known)
 
 
 # --------------------------------------------------------------- yt-dlp
 
-def _resolve_ytdlp(url, source, progress=None) -> Playlist:
+def _resolve_ytdlp(url, source, progress=None, known=None) -> Playlist:
     opts = {
         "extract_flat": "in_playlist",
         "logger": SilentLogger(),
@@ -106,9 +108,16 @@ def _resolve_ytdlp(url, source, progress=None) -> Playlist:
     # SoundCloud : le mode « flat » ne renvoie ni titre ni artiste -> on résout chaque titre.
     # Un titre qui échoue est gardé (en erreur) au lieu de disparaître en silence.
     if source == "soundcloud" and info.get("entries") is not None:
-        total, count, lock = len(entries), [0], threading.Lock()
+        # les titres déjà téléchargés (archive) ne sont pas ré-analysés : relance quasi instantanée
+        def is_known(e):
+            return bool(e and known and known(name, f"soundcloud:{e.get('id')}"))
+
+        light = {id(e): _soundcloud_light(e) for e in entries if is_known(e)}
+        total, count, lock = len(entries) - len(light), [0], threading.Lock()
 
         def detail(e):
+            if id(e) in light:
+                return light[id(e)]
             r = _soundcloud_detail(e)
             with lock:
                 count[0] += 1
@@ -116,9 +125,9 @@ def _resolve_ytdlp(url, source, progress=None) -> Playlist:
                     progress(count[0], total)
             return r
 
-        if progress:
+        if progress and total:
             progress(0, total)
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with ThreadPoolExecutor(max_workers=3) as pool:
             entries = list(pool.map(detail, entries))
 
     tracks = []
@@ -179,10 +188,17 @@ def _soundcloud_detail(flat):
                 time.sleep(5 * (attempt + 1))
                 continue
             break
-    slug = (url or "").rstrip("/").split("/")[-1].replace("-", " ").title()
-    owner = ((url or "").split("soundcloud.com/")[-1].split("/")[0]).replace("-", " ").title()
-    return {"id": flat.get("id"), "title": slug or str(flat.get("id")), "uploader": owner,
-            "url": url, "_error": reason}
+    entry = _soundcloud_light(flat)
+    entry["_error"] = reason
+    return entry
+
+
+def _soundcloud_light(flat):
+    """Entrée minimale (nom déduit du lien) sans requête réseau."""
+    url = flat.get("url") or flat.get("webpage_url") or ""
+    slug = url.rstrip("/").split("/")[-1].replace("-", " ").title()
+    owner = (url.split("soundcloud.com/")[-1].split("/")[0]).replace("-", " ").title()
+    return {"id": flat.get("id"), "title": slug or str(flat.get("id")), "uploader": owner, "url": url}
 
 # --------------------------------------------------------------- Spotify
 

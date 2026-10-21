@@ -31,8 +31,13 @@ if errorlevel 1 (
     copy /y requirements.txt .venv\requirements.installed >nul
 )
 
-rem --- 4. yt-dlp est mis a jour a chaque lancement (les sites changent souvent) ; sans internet, on continue
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -U yt-dlp >nul 2>nul
+rem --- 4. yt-dlp est mis a jour au plus une fois par jour (les sites changent souvent) ; sans internet, on continue
+set "UPD=1"
+if exist ".venv\yt-dlp.stamp" ( forfiles /p ".venv" /m yt-dlp.stamp /d -1 >nul 2>nul || set "UPD=" )
+if defined UPD (
+    ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -U yt-dlp >nul 2>nul
+    echo.>".venv\yt-dlp.stamp"
+)
 
 rem --- 5. Lancement sans fenetre noire
 start "" ".venv\Scripts\pythonw.exe" app.py

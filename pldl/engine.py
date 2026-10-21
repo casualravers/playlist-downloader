@@ -120,11 +120,16 @@ class Engine:
     # ----------------------------------------------------------- interne
     def _run(self, url):
         self.emit("status", text="Analyse du lien…")
-        pl = sources.resolve(url.strip(), lambda d, n: self.emit("analyse", done=d, total=n))
+        known_cache = {}
 
-        dest = Path(self.cfg["dest"]).expanduser()
-        if self.cfg["subfolder"] and pl.name:
-            dest = dest / safe_name(pl.name)
+        def known(name, key):
+            if "archive" not in known_cache:
+                known_cache["archive"] = Archive(self._dest_for(name))
+            return known_cache["archive"].has(key)
+
+        pl = sources.resolve(url.strip(), lambda d, n: self.emit("analyse", done=d, total=n), known)
+
+        dest = self._dest_for(pl.name)
         dest.mkdir(parents=True, exist_ok=True)
         self.dest = dest
         self.staging = dest / STAGING
@@ -143,11 +148,15 @@ class Engine:
             if archive.has(t.key):
                 skipped += 1
                 self.emit("track", key=t.key, state="skipped", text="Déjà téléchargé")
+            elif t.error and t.source == "soundcloud" and self.cfg.get("youtube_fallback", True):
+                t.yt_only = True   # inutile d'insister sur SoundCloud : on cherche sur YouTube
+                todo.append(t)
             elif t.error:
                 self.emit("track", key=t.key, state="failed", text=t.error)
             else:
                 todo.append(t)
-        failed = {t.key: (t, t.error) for t in pl.tracks if t.error and not archive.has(t.key)}
+        failed = {t.key: (t, t.error) for t in pl.tracks
+                  if t.error and not archive.has(t.key) and t not in todo}
 
         self.emit("status", text=f"{len(todo)} nouveau(x) titre(s) à télécharger")
         done = {}   # key -> (track, dossier temporaire)
@@ -157,19 +166,36 @@ class Engine:
                 return
             self.emit("track", key=t.key, state="downloading", text="Téléchargement…", progress=0)
             try:
-                tdir = self._download_with_retry(t)
+                try:
+                    tdir = self._download_with_retry(t)
+                except DownloadCancelled:
+                    raise
+                except Exception as first:
+                    # plan B : SoundCloud a échoué (403, DRM...) -> on cherche le même titre sur YouTube
+                    if t.source != "soundcloud" or t.yt_only or not self.cfg.get("youtube_fallback", True):
+                        raise
+                    self.emit("track", key=t.key, state="downloading", text="Échec SoundCloud, recherche sur YouTube…")
+                    t.yt_only = True
+                    try:
+                        tdir = self._download_with_retry(t)
+                    except DownloadCancelled:
+                        raise
+                    except Exception as second:
+                        raise RuntimeError(f"{friendly_error(first)} · YouTube : {friendly_error(second)}")
+                t.via_yt = t.yt_only and t.source != "youtube"
                 archive.add(t.key, t.label)
                 done[t.key] = (t, tdir)
-                self.emit("track", key=t.key, state="downloaded", text="Téléchargé", progress=100)
+                self.emit("track", key=t.key, state="downloaded",
+                          text="Téléchargé via YouTube" if t.via_yt else "Téléchargé", progress=100)
             except DownloadCancelled:
                 self.emit("track", key=t.key, state="pending", text="Annulé")
             except Exception as e:
-                reason = friendly_error(e)
+                reason = str(e) if str(e).count(" · YouTube : ") else friendly_error(e)
                 failed[t.key] = (t, reason)
                 self.emit("track", key=t.key, state="failed", text=reason)
                 self.emit("log", text=f"❌ {t.label} — {reason}")
 
-        with ThreadPoolExecutor(max_workers=1 if pl.source == "soundcloud" else max(1, int(self.cfg["workers"]))) as pool:
+        with ThreadPoolExecutor(max_workers=2 if pl.source == "soundcloud" else max(1, int(self.cfg["workers"]))) as pool:
             list(pool.map(work, todo))
 
         self._finalize(done)
@@ -199,13 +225,19 @@ class Engine:
                     continue
                 raise
 
+    def _dest_for(self, name) -> Path:
+        dest = Path(self.cfg["dest"]).expanduser()
+        if self.cfg["subfolder"] and name:
+            dest = dest / safe_name(name)
+        return dest
+
     # --- téléchargement d'un titre
     def _download(self, t: Track) -> Path:
         tdir = self.staging / hashlib.md5(t.key.encode()).hexdigest()[:10]
         shutil.rmtree(tdir, ignore_errors=True)
         tdir.mkdir(parents=True)
 
-        url = t.url if t.source != "spotify" else self._match_youtube(t)
+        url = self._match_youtube(t) if (t.source == "spotify" or t.yt_only) else t.url
         fmt = self.cfg["format"]
         codec = "m4a" if fmt == "m4a" else "mp3"
         opts = {
@@ -215,6 +247,8 @@ class Engine:
             "logger": sources.SilentLogger(),
             "noprogress": True,
             "retries": 3,
+            "concurrent_fragment_downloads": 4,   # flux HLS/DASH téléchargés par morceaux en parallèle
+            "http_chunk_size": 10 * 1024 * 1024,  # évite le bridage de débit de YouTube
             "writethumbnail": True,
             "postprocessors": [
                 {"key": "FFmpegExtractAudio", "preferredcodec": codec, "preferredquality": "320"},
@@ -255,7 +289,7 @@ class Engine:
         cands = [e for e in (res or {}).get("entries", []) if e and e.get("id")]
         if not cands:
             raise RuntimeError("Aucun résultat trouvé sur YouTube")
-        if t.duration:
+        if t.duration:  # sans durée connue, on prend le premier résultat faute de mieux
             cands = [e for e in cands if e.get("duration") and abs(e["duration"] - t.duration) <= 20]
             if not cands:
                 raise RuntimeError("Aucune version fiable trouvée sur YouTube (durée différente)")
@@ -283,6 +317,6 @@ class Engine:
                     moved[sub] = target.name
         for key, (t, tdir) in done.items():
             if tdir in moved:
-                self.emit("track", key=key, state="done", text=moved[tdir])
+                self.emit("track", key=key, state="done", text=moved[tdir] + ("  (via YouTube)" if t.via_yt else ""))
         shutil.rmtree(self.staging, ignore_errors=True)
         self.staging.mkdir(exist_ok=True)

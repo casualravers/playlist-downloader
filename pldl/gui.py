@@ -155,6 +155,8 @@ class App(tk.Tk):
         self.events = queue.Queue()
         self.cancel = threading.Event()
         self.thread = None
+        self.running, self.queue, self.history = False, [], []
+        self.cur_url, self.cur_name, self.last_job = None, "", None
         self.rows, self.states, self.labels = {}, {}, {}
         self.folder = None
 
@@ -229,6 +231,8 @@ class App(tk.Tk):
         if not has_renamer:
             self.v_ren.set(False)
             cb.config(state="disabled", fg=RED)
+        self.v_yt = tk.BooleanVar(value=self.cfg.get("youtube_fallback", True))
+        self._check(opts, "Plan B YouTube si échec SoundCloud", self.v_yt)
         tk.Label(opts, text="Format", font=(FONT, 10), bg=CARD, fg=INK).pack(side="left", padx=(10, 4))
         self.v_fmt = tk.StringVar(value=self.cfg["format"].upper())
         ttk.Combobox(opts, textvariable=self.v_fmt, values=["MP3", "M4A"], width=6, state="readonly").pack(side="left")
@@ -259,6 +263,11 @@ class App(tk.Tk):
         self.counts = tk.Label(p, text="", font=(FONT, 10), bg=CARD, fg=MUTED, anchor="w")
         self.counts.pack(fill="x")
 
+        # --- File d'attente (cachée tant qu'elle est vide)
+        self.q_card = Card(root, TEAL, pad=12)
+        self.q_list = tk.Frame(self.q_card.inner, bg=CARD)
+        self.q_list.pack(fill="x")
+
         # --- Bandeau d'erreurs (caché tant qu'il n'y a rien)
         self.err_card = Card(root, RED, pad=14)
         e = self.err_card.inner
@@ -269,7 +278,7 @@ class App(tk.Tk):
         self.err_list.pack(fill="x", pady=(6, 0))
         erow = tk.Frame(e, bg=CARD)
         erow.pack(fill="x", pady=(8, 0))
-        self.retry = RoundButton(erow, "Réessayer", RED, self._start, width=150, height=40, font=(FUN, 11, "bold"))
+        self.retry = RoundButton(erow, "Réessayer", RED, self._retry, width=150, height=40, font=(FUN, 11, "bold"))
         self.retry.pack(side="left")
         self.err_txt_btn = RoundButton(erow, "Voir erreurs.txt", PURPLE, self._open_errors, width=170,
                                        height=40, font=(FUN, 11, "bold"))
@@ -336,30 +345,102 @@ class App(tk.Tk):
         if d:
             self.dest.set(os.path.normpath(d))
 
+    def _collect_cfg(self):
+        self.cfg.update(dest=self.dest.get().strip(), subfolder=self.v_sub.get(), rename=self.v_ren.get(),
+                        format=self.v_fmt.get().lower(), youtube_fallback=self.v_yt.get())
+        config.save(self.cfg)
+        return dict(self.cfg)
+
     def _start(self):
-        if self.thread and self.thread.is_alive():
-            return
+        """Lance la playlist, ou l'ajoute à la file si un téléchargement est déjà en cours."""
         url = self.url.get().strip().strip('"')
         if not url or not sources.detect_source(url):
             self._set_status("Colle d'abord un lien YouTube, Spotify ou SoundCloud 🙂", RED)
             return
-        self.cfg.update(dest=self.dest.get().strip(), subfolder=self.v_sub.get(), rename=self.v_ren.get(),
-                        format=self.v_fmt.get().lower())
-        config.save(self.cfg)
+        cfg = self._collect_cfg()
+        if self.running:
+            if url == self.cur_url or any(j["url"] == url for j in self.queue):
+                self._set_status("Ce lien est déjà en cours ou en attente.", ORANGE)
+                return
+            self.queue.append({"url": url, "cfg": cfg})
+            self.url.set("")
+            self._render_queue()
+            return
+        self.history.clear()
+        self._begin(url, cfg)
 
+    def _retry(self):
+        if not self.running and self.last_job:
+            self._begin(*self.last_job)
+
+    def _begin(self, url, cfg):
+        self.running = True
+        self.cur_url, self.cur_name, self.last_job = url, "", (url, cfg)
         self.cancel = threading.Event()
         self._clear()
-        self.go.set(enabled=False, text="En cours…")
-        self.stop.set(enabled=True)
+        self.go.set(enabled=True, text="Ajouter à la file  ➕", color=BLUE)
+        self.stop.set(enabled=True, text="Stop")
         self.open_btn.set(enabled=False)
         self._set_status("Analyse du lien… (quelques secondes)")
         self.busy = True
-        engine = Engine(dict(self.cfg), lambda kind, **d: self.events.put((kind, d)), self.cancel)
+        self._render_queue()
+        engine = Engine(cfg, lambda kind, **d: self.events.put((kind, d)), self.cancel)
         self.thread = threading.Thread(target=engine.run, args=(url,), daemon=True)
         self.thread.start()
 
+    def _finish_job(self, summary):
+        """Fin d'une playlist : on garde une ligne de résumé puis on enchaîne avec la suivante."""
+        self.running = False
+        self.history.append(summary)
+        if self.queue and not self.cancel.is_set():
+            job = self.queue.pop(0)
+            self._begin(job["url"], job["cfg"])
+            return
+        self.queue.clear()
+        self.go.set(enabled=True, text="C'est parti !  🚀", color=PINK)
+        self.stop.set(enabled=False, text="Stop")
+        self._render_queue()
+
+    def _unqueue(self, job):
+        if job in self.queue:
+            self.queue.remove(job)
+            self._render_queue()
+
+    def _render_queue(self):
+        for w in self.q_list.winfo_children():
+            w.destroy()
+        if not (self.history or self.queue):
+            self.q_card.pack_forget()
+            return
+        tk.Label(self.q_list, text="File d'attente", font=(FUN, 12, "bold"), bg=CARD, fg=TEAL,
+                 anchor="w").pack(fill="x")
+        for h in self.history[-4:]:
+            color = RED if h["failed"] or h.get("fatal") else GREEN
+            tk.Label(self.q_list, text=h["text"], font=(FONT, 10), bg=CARD, fg=color, anchor="w",
+                     justify="left", wraplength=780).pack(fill="x")
+        if self.running:
+            tk.Label(self.q_list, text=f"▶ En cours : {self.cur_name or self._short_url(self.cur_url)}",
+                     font=(FONT, 10, "bold"), bg=CARD, fg=INK, anchor="w").pack(fill="x")
+        for job in self.queue:
+            row = tk.Frame(self.q_list, bg=CARD)
+            row.pack(fill="x")
+            src = SOURCE_STYLE[sources.detect_source(job["url"])][0]
+            tk.Label(row, text=f"⏳ En attente ({src}) : {self._short_url(job['url'])}", font=(FONT, 10),
+                     bg=CARD, fg=MUTED, anchor="w").pack(side="left")
+            x = tk.Label(row, text=" ✕ ", font=(FONT, 10, "bold"), bg=CARD, fg=RED, cursor="hand2")
+            x.pack(side="left", padx=6)
+            x.bind("<Button-1>", lambda e, j=job: self._unqueue(j))
+        self.q_card.pack(fill="x", pady=(0, 12), before=self.tree.master)
+
+    @staticmethod
+    def _short_url(url):
+        url = (url or "").split("://")[-1]
+        return url if len(url) <= 70 else url[:67] + "…"
+
     def _stop(self):
         self.cancel.set()
+        self.queue.clear()
+        self._render_queue()
         self.stop.set(enabled=False, text="Arrêt…")
         self._set_status("Arrêt en cours, on termine les titres commencés…", ORANGE)
 
@@ -418,6 +499,8 @@ class App(tk.Tk):
 
     def _on_playlist(self, name, source, folder, warning, tracks):
         self.busy = False
+        self.cur_name = name
+        self._render_queue()
         self.folder = folder
         self.open_btn.set(enabled=True)
         self._set_status(f"{name}  —  {len(tracks)} titre(s)" + (f"   ⚠ {warning}" if warning else ""))
@@ -462,8 +545,6 @@ class App(tk.Tk):
     def _on_done(self, ok, skipped, cancelled, failed, folder):
         self.busy = False
         self.stage = "idle"
-        self.go.set(enabled=True, text="C'est parti !  🚀")
-        self.stop.set(enabled=False, text="Stop")
         if failed:
             self._show_errors(f"Oups ! {len(failed)} titre(s) n'ont pas pu être téléchargés :", failed)
         if cancelled:
@@ -478,14 +559,20 @@ class App(tk.Tk):
             self._set_status(f"Terminé ! {ok} nouveau(x) titre(s) 🎉", GREEN)
             self.bar.set(1, GREEN)
         self.folder = folder
+        name = self.cur_name or self._short_url(self.cur_url)
+        if cancelled:
+            text = f"⏹ {name} : arrêtée ({ok} téléchargé(s))"
+        else:
+            text = f"{'⚠' if failed else '✅'} {name} : {ok} nouveau(x), {skipped} déjà là" + (
+                f", {len(failed)} en échec (voir erreurs.txt)" if failed else "")
+        self._finish_job({"text": text, "failed": len(failed)})
 
     def _on_fatal(self, message):
         self.busy = False
         self.stage = "idle"
-        self.go.set(enabled=True, text="C'est parti !  🚀")
-        self.stop.set(enabled=False, text="Stop")
         self._set_status("Ça n'a pas marché.", RED)
         self._show_errors(message, [], retry=False)
+        self._finish_job({"text": f"❌ {self._short_url(self.cur_url)} : {message}", "failed": 0, "fatal": True})
 
     def _show_errors(self, title, failed, retry=True):
         self.err_title.config(text=title)

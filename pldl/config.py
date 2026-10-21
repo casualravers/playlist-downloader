@@ -11,7 +11,9 @@ DEFAULTS = {
     "subfolder": True,
     "rename": True,
     "format": "mp3",
-    "workers": 3,
+    "workers": 4,
+    # si un titre SoundCloud échoue (403, DRM...), tenter de le retrouver sur YouTube
+    "youtube_fallback": True,
     # SmartFileRenamer : main.py (ou .exe) ; vide = détection auto à côté du projet
     "renamer_path": "",
 }
