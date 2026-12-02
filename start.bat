@@ -4,21 +4,19 @@ chcp 65001 >nul
 cd /d "%~dp0"
 title Playlist Downloader
 
-rem --- 1. Python
-set "PY="
-where py >nul 2>nul && set "PY=py -3"
-if not defined PY (where python >nul 2>nul && set "PY=python")
-if not defined PY (
-    echo [ERREUR] Python 3 est introuvable.
-    echo Installe-le depuis https://www.python.org/downloads/ ^(coche "Add python.exe to PATH"^) puis relance start.bat.
-    pause
-    exit /b 1
-)
-
-rem --- 2. Environnement local (.venv) cree une seule fois
+rem --- 1+2. Environnement local (.venv) cree une seule fois ; Python n'est cherche que dans ce cas
 if not exist ".venv\Scripts\python.exe" (
+    set "PY="
+    where py >nul 2>nul && set "PY=py -3"
+    if not defined PY (where python >nul 2>nul && set "PY=python")
+    if not defined PY (
+        echo [ERREUR] Python 3 est introuvable.
+        echo Installe-le depuis https://www.python.org/downloads/ ^(coche "Add python.exe to PATH"^) puis relance start.bat.
+        pause
+        exit /b 1
+    )
     echo Premiere installation, ca peut prendre une minute...
-    %PY% -m venv .venv
+    !PY! -m venv .venv
     if errorlevel 1 ( echo [ERREUR] Creation de l'environnement impossible. & pause & exit /b 1 )
 )
 

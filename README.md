@@ -1,10 +1,20 @@
-﻿# Playlist Downloader
+# Playlist Downloader
 
 Télécharge des playlists **YouTube**, **Spotify** et **SoundCloud** en MP3 (ou M4A), avec une interface colorée.
 
 ## Lancer
 
 Double-clic sur **`start.bat`**. La première fois, il installe tout seul (Python 3 requis) ; ensuite il ouvre directement la fenêtre. `yt-dlp` est mis à jour à chaque lancement.
+
+## Installeur autonome (Windows)
+
+Pour installer sur une autre machine sans rien préparer : onglet **Actions > Build installer > Run workflow** du dépôt GitHub (option « release » pour publier l'installeur dans les Releases), puis télécharger `PlaylistDownloader-Setup-<version>.exe` (artefact du run). L'assistant d'installation :
+- télécharge et installe Python (vérifié par SHA-256) uniquement si aucun Python 3.10-3.13 avec Tk n'est présent — sans droits administrateur ;
+- crée l'environnement et télécharge `yt-dlp`, `ffmpeg`, etc. ;
+- embarque SmartFileRenamer (`smartFileRenamer/`, copie du projet d'origine) ;
+- crée les raccourcis (menu Démarrer, bureau en option) ; la désinstallation retire tout, Python privé compris.
+
+L'installeur n'est pas signé : Windows SmartScreen peut afficher un avertissement (« Informations complémentaires > Exécuter quand même »).
 
 ## Utilisation
 

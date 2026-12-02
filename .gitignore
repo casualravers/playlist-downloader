@@ -2,3 +2,6 @@
 __pycache__/
 config.json
 crash.log
+dist/
+install.log
+.venv/

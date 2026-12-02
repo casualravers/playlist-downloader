@@ -1,0 +1,107 @@
+name: Build installer
+
+# Lancement à la demande : onglet Actions > Build installer > Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version de l'installeur (vide = 1.0.<numéro de run>)"
+        required: false
+        default: ""
+      release:
+        description: "Publier aussi une GitHub Release avec l'installeur"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # nécessaire uniquement pour créer la Release
+
+env:
+  PYTHON_VERSION: "3.12.10"   # Python téléchargé par l'installeur sur les machines sans Python
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $v = $env:INPUT_VERSION
+          if (-not $v) { $v = "1.0.${{ github.run_number }}" }
+          if ($v -notmatch '^[0-9A-Za-z][0-9A-Za-z.\-]*$') { throw "Version invalide : $v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Épingler l'installeur Python (SHA-256 + signature)
+        id: py
+        shell: pwsh
+        run: |
+          $url = "https://www.python.org/ftp/python/$env:PYTHON_VERSION/python-$env:PYTHON_VERSION-amd64.exe"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\python.exe"
+          $sig = Get-AuthenticodeSignature "$env:RUNNER_TEMP\python.exe"
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Python Software Foundation') {
+            throw "Signature Python invalide : $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          }
+          $hash = (Get-FileHash "$env:RUNNER_TEMP\python.exe" -Algorithm SHA256).Hash.ToLower()
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          "Python $env:PYTHON_VERSION sha256 $hash"
+
+      - name: Installer Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Compiler l'installeur
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            "/DAppVersion=${{ steps.v.outputs.version }}" `
+            "/DPythonVersion=$env:PYTHON_VERSION" `
+            "/DPythonSha256=${{ steps.py.outputs.sha256 }}" `
+            installer\playlist-downloader.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC a échoué ($LASTEXITCODE)" }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      # Installation silencieuse sur le runner : vérifie téléchargement de Python, dépendances et renamer
+      - name: Test d'installation (silencieux)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter 'PlaylistDownloader-Setup-*.exe' | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'pd'
+          $log = Join-Path $env:RUNNER_TEMP 'setup.log'
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$log`""
+          if (Test-Path "$dir\install.log") { Get-Content "$dir\install.log" -Tail 30 }
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "Installeur : code $($p.ExitCode)" }
+
+          $py = "$dir\.venv\Scripts\python.exe"
+          & $py -c "import sys; sys.path.insert(0, r'$dir'); import tkinter, yt_dlp, pldl.engine, imageio_ffmpeg; print('imports OK', yt_dlp.version.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw "Dépendances non installées" }
+          & $py "$dir\smartFileRenamer\main.py" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "SmartFileRenamer inutilisable" }
+          if (-not (Test-Path "$dir\start.bat")) { throw "start.bat manquant" }
+
+          & "$dir\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          Start-Sleep 5
+          if (Test-Path "$dir\.venv") { throw "Désinstallation incomplète" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlaylistDownloader-Setup-${{ steps.v.outputs.version }}
+          path: dist/PlaylistDownloader-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Publier la Release
+        if: ${{ inputs.release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" (Get-ChildItem dist -Filter 'PlaylistDownloader-Setup-*.exe').FullName `
+            --title "Playlist Downloader ${{ steps.v.outputs.version }}" `
+            --notes "Installeur Windows autonome : télécharge Python (si besoin), yt-dlp, ffmpeg et embarque SmartFileRenamer."
