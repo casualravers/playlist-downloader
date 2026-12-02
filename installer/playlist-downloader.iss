@@ -134,7 +134,11 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  PythonExe := FindSystemPython;
+  // /ForcePrivatePython=1 : ignore le Python du système (utilisé par le test de la CI)
+  if ExpandConstant('{param:ForcePrivatePython|0}') = '1' then
+    PythonExe := ''
+  else
+    PythonExe := FindSystemPython;
   PrivatePython := PythonExe = '';
   if PrivatePython then
   begin

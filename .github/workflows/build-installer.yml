@@ -68,28 +68,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC a échoué ($LASTEXITCODE)" }
           Get-ChildItem dist | Format-Table Name, Length
 
-      # Installation silencieuse sur le runner : vérifie téléchargement de Python, dépendances et renamer
+      # Installation silencieuse sur le runner, deux fois : avec le Python du système (s'il y en a un)
+      # puis en forçant le téléchargement/l'installation de Python (cas d'une machine vierge)
       - name: Test d'installation (silencieux)
         shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
         run: |
           $setup = (Get-ChildItem dist -Filter 'PlaylistDownloader-Setup-*.exe' | Select-Object -First 1).FullName
-          $dir = Join-Path $env:RUNNER_TEMP 'pd'
-          $log = Join-Path $env:RUNNER_TEMP 'setup.log'
-          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$log`""
-          if (Test-Path "$dir\install.log") { Get-Content "$dir\install.log" -Tail 30 }
-          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "Installeur : code $($p.ExitCode)" }
+          foreach ($mode in 'systeme', 'prive') {
+            "=== Test : Python $mode ==="
+            $dir = Join-Path $env:RUNNER_TEMP "pd-$mode"
+            $log = Join-Path $env:RUNNER_TEMP "setup-$mode.log"
+            $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$log`"")
+            if ($mode -eq 'prive') { $args += '/ForcePrivatePython=1' }
+            $p = Start-Process $setup -Wait -PassThru -ArgumentList $args
+            if (Test-Path "$dir\install.log") { Get-Content "$dir\install.log" -Tail 8 }
+            if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "Installeur : code $($p.ExitCode)" }
+            if ($mode -eq 'prive' -and -not (Test-Path "$dir\python\python.exe")) { throw "Python privé non installé" }
 
-          $py = "$dir\.venv\Scripts\python.exe"
-          & $py -c "import sys; sys.path.insert(0, r'$dir'); import tkinter, yt_dlp, pldl.engine, imageio_ffmpeg; print('imports OK', yt_dlp.version.__version__)"
-          if ($LASTEXITCODE -ne 0) { throw "Dépendances non installées" }
-          & $py "$dir\smartFileRenamer\main.py" --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "SmartFileRenamer inutilisable" }
-          if (-not (Test-Path "$dir\start.bat")) { throw "start.bat manquant" }
+            $py = "$dir\.venv\Scripts\python.exe"
+            & $py -c "import sys; sys.path.insert(0, r'$dir'); import tkinter, yt_dlp, pldl.engine, imageio_ffmpeg; print('imports OK', yt_dlp.version.__version__)"
+            if ($LASTEXITCODE -ne 0) { throw "Dépendances non installées" }
+            & $py "$dir\smartFileRenamer\main.py" --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "SmartFileRenamer inutilisable" }
+            if (-not (Test-Path "$dir\start.bat")) { throw "start.bat manquant" }
 
-          & "$dir\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          Start-Sleep 5
-          if (Test-Path "$dir\.venv") { throw "Désinstallation incomplète" }
-
+            & "$dir\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+            Start-Sleep 8
+            if (Test-Path "$dir\.venv") { throw "Désinstallation incomplète" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: PlaylistDownloader-Setup-${{ steps.v.outputs.version }}
