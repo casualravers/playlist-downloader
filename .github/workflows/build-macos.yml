@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14          # Apple Silicon
+          - runner: macos-15          # Apple Silicon
             arch: apple-silicon
           - runner: macos-15-intel    # Intel
             arch: intel
