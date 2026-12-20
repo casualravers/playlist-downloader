@@ -1,10 +1,18 @@
 """Réglages persistants (config.json à côté de l'appli)."""
 
 import json
+import sys
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parent.parent
-CONFIG_PATH = APP_DIR / "config.json"
+# Appli « figée » (PyInstaller, macOS) : les ressources sont dans le .app, en lecture seule ;
+# la config est donc rangée dans le dossier de l'utilisateur.
+FROZEN = getattr(sys, "frozen", False)
+APP_DIR = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parent.parent
+if FROZEN:
+    DATA_DIR = Path.home() / ("Library/Application Support" if sys.platform == "darwin" else ".config") / "Playlist Downloader"
+else:
+    DATA_DIR = APP_DIR
+CONFIG_PATH = DATA_DIR / "config.json"
 
 DEFAULTS = {
     "dest": str(Path.home() / "Music" / "Playlists"),
@@ -30,6 +38,7 @@ def load() -> dict:
 
 def save(cfg: dict):
     try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), "utf-8")
     except OSError:
         pass

@@ -2,6 +2,8 @@
 
 import os
 import queue
+import subprocess
+import sys
 import threading
 import tkinter as tk
 import tkinter.font
@@ -26,13 +28,21 @@ SOURCE_STYLE = {  # nom affiché, couleur
     "soundcloud": ("SoundCloud", ORANGE),
 }
 
-FONT = "Segoe UI"
+FONT = "Helvetica Neue" if sys.platform == "darwin" else "Segoe UI"
 FUN = "Comic Sans MS"
 
 STATE_GLYPH = {
     "pending": "⏳", "downloading": "⬇", "downloaded": "🎶", "done": "✅",
     "skipped": "⏭", "failed": "❌",
 }
+
+
+def open_path(path):
+    """Ouvre un dossier ou un fichier avec l'application par défaut du système."""
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
 
 
 def shade(color, f):
@@ -149,8 +159,8 @@ class App(tk.Tk):
         super().__init__()
         self.title("Playlist Downloader")
         self.configure(bg=BG)
-        self.geometry("900x980+60+20")
-        self.minsize(780, 760)
+        self.geometry(f"900x{max(600, min(980, self.winfo_screenheight() - 120))}+60+20")
+        self.minsize(780, 600)
         self.cfg = config.load()
         self.events = queue.Queue()
         self.cancel = threading.Event()
@@ -446,12 +456,12 @@ class App(tk.Tk):
 
     def _open_folder(self):
         if self.folder and os.path.isdir(self.folder):
-            os.startfile(self.folder)
+            open_path(self.folder)
 
     def _open_errors(self):
         path = os.path.join(self.folder or "", "erreurs.txt")
         if os.path.exists(path):
-            os.startfile(path)
+            open_path(path)
 
     def _clear(self):
         self.tree.delete(*self.tree.get_children())

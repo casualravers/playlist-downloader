@@ -1,0 +1,125 @@
+name: Build macOS app
+
+# Lancement à la demande : onglet Actions > Build macOS app > Run workflow
+# Produit deux .dmg : Apple Silicon (M1/M2/M3/M4) et Mac Intel.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (vide = 1.0.<numéro de run>)"
+        required: false
+        default: ""
+      release:
+        description: "Publier aussi une GitHub Release avec les .dmg"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # nécessaire uniquement pour créer la Release
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14          # Apple Silicon
+            arch: apple-silicon
+          - runner: macos-15-intel    # Intel
+            arch: intel
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          [ -n "$v" ] || v="1.0.${{ github.run_number }}"
+          echo "$v" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z.-]*$' || { echo "Version invalide : $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dépendances
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Construire l'appli (.app)
+        run: |
+          pyinstaller --noconfirm --windowed \
+            --name "Playlist Downloader" \
+            --osx-bundle-identifier io.github.casualravers.playlistdownloader \
+            --paths . \
+            --add-data "smartFileRenamer:smartFileRenamer" \
+            --collect-all yt_dlp --collect-all yt_dlp_ejs --collect-all imageio_ffmpeg \
+            --hidden-import tinytag --hidden-import mutagen \
+            app.py
+          # signature « ad hoc » : obligatoire pour que les binaires s'exécutent sur Apple Silicon
+          codesign --force --deep --sign - "dist/Playlist Downloader.app"
+          codesign --verify --deep --verbose=2 "dist/Playlist Downloader.app"
+
+      - name: Auto-test (ffmpeg, MP3, renommeur, dépendances)
+        run: |
+          "dist/Playlist Downloader.app/Contents/MacOS/Playlist Downloader" --selftest
+
+      - name: Test de démarrage de la fenêtre
+        run: |
+          "dist/Playlist Downloader.app/Contents/MacOS/Playlist Downloader" &
+          pid=$!
+          sleep 10
+          kill -0 $pid || { echo "L'appli s'est arrêtée au démarrage"; cat "$HOME/Library/Application Support/Playlist Downloader/crash.log" 2>/dev/null; exit 1; }
+          kill $pid
+
+      - name: Créer le .dmg
+        run: |
+          mkdir -p stage
+          cp -R "dist/Playlist Downloader.app" stage/
+          ln -s /Applications stage/Applications
+          cat > stage/LISEZ-MOI.txt <<'EOF'
+          Playlist Downloader - installation
+
+          1. Glisse "Playlist Downloader" dans le dossier Applications.
+          2. Premier lancement : l'appli n'est pas signee par Apple, macOS la bloque par prudence.
+             - Clic droit sur l'appli > Ouvrir > Ouvrir.
+             - Si "Ouvrir" n'est pas propose (macOS 15 et plus) : essaie de l'ouvrir une fois,
+               puis Reglages Systeme > Confidentialite et securite > "Ouvrir quand meme".
+             - Ou dans le Terminal :  xattr -cr "/Applications/Playlist Downloader.app"
+          3. Les musiques sont rangees par defaut dans Musique/Playlists.
+          EOF
+          hdiutil create -volname "Playlist Downloader" -srcfolder stage -ov -format UDZO \
+            "PlaylistDownloader-macOS-${{ matrix.arch }}-${{ steps.v.outputs.version }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlaylistDownloader-macOS-${{ matrix.arch }}-${{ steps.v.outputs.version }}
+          path: PlaylistDownloader-macOS-*.dmg
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ inputs.release }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: PlaylistDownloader-macOS-*
+          merge-multiple: true
+          path: dmg
+      - name: Publier la Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Playlist Downloader $VERSION" \
+              --notes "Installeurs Playlist Downloader."
+          gh release upload "$tag" dmg/*.dmg --repo "$GITHUB_REPOSITORY" --clobber
