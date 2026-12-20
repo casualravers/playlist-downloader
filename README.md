@@ -16,6 +16,10 @@ Pour installer sur une autre machine sans rien préparer : onglet **Actions > Bu
 
 L'installeur n'est pas signé : Windows SmartScreen peut afficher un avertissement (« Informations complémentaires > Exécuter quand même »).
 
+## Version macOS
+
+Onglet **Actions > Build macOS app > Run workflow** : produit deux `.dmg` (Apple Silicon et Intel), à télécharger dans les artefacts du run ou, avec l'option « release », dans les Releases. L'appli embarque tout (Python, ffmpeg, yt-dlp, SmartFileRenamer). Elle n'est pas signée par Apple : au premier lancement, clic droit > Ouvrir (voir `LISEZ-MOI.txt` dans le `.dmg`). Pour obtenir un yt-dlp plus récent, relancer le workflow.
+
 ## Utilisation
 
 1. Colle le lien d'une playlist, d'un album ou d'un titre.
